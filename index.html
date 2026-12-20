@@ -304,6 +304,7 @@ body{padding-top:calc(74px + env(safe-area-inset-top,0px))}
   <div id="loginBox" class="login">
     <h1>Painel da loja</h1>
     <p class="lead">Acesso restrito ao administrador.</p>
+    <input type="email" id="emailInput" placeholder="E-mail do administrador">
     <input type="password" id="passInput" placeholder="Senha">
     <button class="btn-sm" id="loginBtn">Entrar</button>
     <p class="msg" id="loginMsg"></p>
@@ -369,7 +370,9 @@ body{padding-top:calc(74px + env(safe-area-inset-top,0px))}
   </div>
 </section>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
+const SB = supabase.createClient("https://tgpymaijgxcruiphrozs.supabase.co", "sb_publishable_BmkyoQp4WndEveiGpLbEcQ_wnER6Hkw");
 const KEY = 'nova-onda-data', CKEY = 'nova-onda-cart';
 const DEFAULT = {
   products: [
@@ -399,7 +402,7 @@ const DEFAULT = {
 
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function lsSet(k,v){try{localStorage.setItem(k,v);return true}catch(e){toast('Não foi possível salvar. A foto pode ser muito grande.');return false}}
-let data = (() => { try { return JSON.parse(lsGet(KEY)) || structuredClone(DEFAULT); } catch(e) { return structuredClone(DEFAULT); } })();
+let data = structuredClone(DEFAULT);
 let cart = (() => { try { return JSON.parse(lsGet(CKEY)) || {items:[],coupon:null}; } catch(e) { return {items:[],coupon:null}; } })();
 const SIZES = ['P','M','G','GG','GGG'];
 let pendingImg = '', loggedIn = false;
@@ -408,7 +411,7 @@ const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLo
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = v => Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const saveData = () => lsSet(KEY, JSON.stringify(data));
-const saveCart = () => lsSet(CKEY, JSON.stringify(cart));
+const saveCart = () => { lsSet(CKEY, JSON.stringify(cart)); if (cart.coupon) revalidateCoupon(); };
 let toastT;
 function toast(t){const el=document.getElementById('toast');el.textContent=t;el.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('on'),2400);}
 
@@ -725,7 +728,129 @@ document.getElementById('search').oninput = ()=>{visibleCount=PAGE; renderSite()
 const io = new IntersectionObserver(es=>{ if (es[0].isIntersecting && visibleCount < filteredTotal) { visibleCount += PAGE; renderSite(); } }, {rootMargin:'200px'});
 io.observe(document.getElementById('more'));
 document.getElementById('search').onkeydown = e=>{if(e.key==='Enter') document.getElementById('loja').scrollIntoView({behavior:'smooth'});};
-renderSite(); renderCart(); route();
+/* ===== Integração com Supabase ===== */
+function fromDB(p){const cl=Array.isArray(p.colors)?p.colors:[];return {id:p.id,name:p.name,cat:p.cat,price:Number(p.price),old:Number(p.old_price)||0,stock:p.stock,desc:p.description||'',colors:cl.length>1?cl:[],img:cl.length===1?(cl[0].img||''):'',active:p.active};}
+async function seedProducts(){
+  const rows = DEFAULT.products.map(p=>({name:p.name,cat:p.cat,price:p.price,old_price:p.old||0,stock:p.stock,description:p.desc,colors:p.colors&&p.colors.length?p.colors:[{name:'',img:p.img||''}],active:p.active}));
+  const {data:ins,error} = await SB.from('products').insert(rows).select();
+  if(!error && ins){ data.products = ins.map(fromDB); lsSet('nova-onda-seeded','1'); }
+}
+async function loadRemote(){
+  try{
+    const [p,c,s] = await Promise.all([
+      SB.from('products').select('*').order('id'),
+      SB.from('coupons').select('*').order('id'),
+      SB.from('store_settings').select('*').eq('id',1).maybeSingle()
+    ]);
+    if(!p.error){
+      if(p.data.length) data.products = p.data.map(fromDB);
+      else if(!lsGet('nova-onda-seeded')) await seedProducts();
+      else data.products = [];
+    }
+    if(!c.error) data.coupons = c.data.map(x=>({id:x.id,code:x.code,type:x.type,value:Number(x.value),min:Number(x.min_order),active:x.active}));
+    if(!s.error && s.data) data.info = {...data.info, name:s.data.name||data.info.name, heroTitle:s.data.hero_title||data.info.heroTitle, heroSub:s.data.hero_sub??data.info.heroSub, whats:s.data.whatsapp||data.info.whats, address:s.data.address??data.info.address, hours:s.data.hours??data.info.hours};
+  }catch(e){ console.warn('Sem conexão com o banco; usando dados locais.', e); }
+  renderSite(); renderCart(); if(loggedIn) renderCoupons();
+}
+function subtotalOf(){return cart.items.reduce((s,it)=>{const p=data.products.find(x=>x.id===it.id);return s+(p?p.price*it.qty:0)},0);}
+function totals(){
+  const subtotal = subtotalOf();
+  const disc = cart.coupon ? (cart.couponDiscount||0) : 0;
+  return {subtotal, disc, total: Math.max(0, subtotal-disc), coupon: disc>0 ? {code:cart.coupon} : null};
+}
+function drawTotals(){
+  const t = totals();
+  document.getElementById('totals').innerHTML = `
+    <div class="row"><span>Subtotal</span><span>${fmt(t.subtotal)}</span></div>
+    ${t.disc>0?`<div class="row"><span>Cupom ${esc(t.coupon.code)}</span><span>−${fmt(t.disc)}</span></div>`:''}
+    <div class="row grand"><span>Total</span><span>${fmt(t.total)}</span></div>
+    <small style="color:var(--mute)">Frete calculado no fechamento pelo WhatsApp.</small>`;
+  document.getElementById('checkout').disabled = !cart.items.length;
+}
+async function revalidateCoupon(){
+  if(!cart.coupon) return;
+  const {data:d,error} = await SB.rpc('validate_coupon',{p_code:cart.coupon,p_subtotal:subtotalOf()});
+  if(error) return;
+  if(d==null){ cart.coupon=null; cart.couponDiscount=0; } else { cart.couponDiscount=Number(d); }
+  lsSet(CKEY, JSON.stringify(cart)); drawTotals();
+}
+async function applyCoupon(){
+  const code = document.getElementById('couponInput').value.trim().toUpperCase();
+  const msg = document.getElementById('couponMsg');
+  if(!code){ msg.textContent=''; cart.coupon=null; cart.couponDiscount=0; saveCart(); renderCart(); return; }
+  const {data:d,error} = await SB.rpc('validate_coupon',{p_code:code,p_subtotal:subtotalOf()});
+  if(error || d==null){ msg.style.color='var(--red)'; msg.textContent='Cupom inválido ou pedido abaixo do valor mínimo.'; return; }
+  cart.coupon = code; cart.couponDiscount = Number(d); saveCart(); renderCart();
+  msg.style.color='var(--ink)'; msg.textContent='Cupom aplicado!';
+}
+async function checkout(){
+  const w = window.open('about:blank','_blank');
+  const t = totals();
+  const lines = cart.items.map(it=>{const p=data.products.find(x=>x.id===it.id);const cn=colorList(p||{})[it.color||0];return p?`• ${it.qty}x ${p.name}${cn&&cn.name?' ['+cn.name+']':''} (${it.size}) - ${fmt(p.price*it.qty)}`:''}).filter(Boolean);
+  let msg = `Olá! Quero fazer este pedido na Nova Onda Wear:%0A%0A${lines.join('%0A')}%0A%0A`;
+  msg += `Subtotal: ${fmt(t.subtotal)}%0A`;
+  if(t.disc>0) msg += `Cupom ${t.coupon.code}: −${fmt(t.disc)}%0A`;
+  msg += `*Total: ${fmt(t.total)}*%0A%0APode me passar o frete e a forma de pagamento?`;
+  const items = cart.items.map(it=>{const p=data.products.find(x=>x.id===it.id);if(!p)return null;const cn=colorList(p)[it.color||0];return {name:p.name,color:cn?cn.name:'',size:it.size,qty:it.qty,price:p.price};}).filter(Boolean);
+  const {error} = await SB.from('orders').insert({items, subtotal:t.subtotal, discount:t.disc, total:t.total, coupon_code: t.coupon ? t.coupon.code : null});
+  if(error) toast('Pedido enviado pelo WhatsApp (não foi registrado no sistema).');
+  const url = 'https://wa.me/' + data.info.whats.replace(/\D/g,'') + '?text=' + msg;
+  if(w) w.location.href = url; else window.location.href = url;
+}
+async function saveProduct(){
+  const name = pName.value.trim(), price = parseFloat(pPrice.value);
+  if(!name || isNaN(price)) return toast('Preencha nome e preço.');
+  const existing = pId.value ? data.products.find(x=>x.id==pId.value) : null;
+  const multi = existing && existing.colors && existing.colors.length>1 ? existing.colors : null;
+  const row = {name, cat:pCat.value.trim()||'Geral', price, old_price:parseFloat(pOld.value)||0, stock:parseInt(pStock.value)||0, description:pDesc.value.trim(), colors: multi || [{name:'', img: pendingImg||''}], active:pActive.checked};
+  const res = existing ? await SB.from('products').update(row).eq('id', existing.id) : await SB.from('products').insert(row);
+  if(res.error) return toast('Erro ao salvar: ' + res.error.message);
+  toast('Produto salvo.'); clearProductForm(); await loadRemote(); renderAdminProducts();
+}
+function renderCoupons(){
+  document.getElementById('cList').innerHTML = data.coupons.map(c=>`<tr>
+    <td><strong>${esc(c.code)}</strong></td>
+    <td>${c.type==='pct'?c.value+'%':fmt(c.value)}</td><td>${fmt(c.min)}</td>
+    <td>${c.active?'Ativo':'Inativo'}</td>
+    <td><div class="acts"><button class="btn-sm ghost" data-ctoggle="${c.id}">${c.active?'Desativar':'Ativar'}</button><button class="btn-sm danger" data-cdel="${c.id}">Excluir</button></div></td></tr>`).join('') || '<tr><td colspan="5">Nenhum cupom.</td></tr>';
+}
+async function saveCoupon(){
+  const code = cCode.value.trim().toUpperCase(), value = parseFloat(cValue.value);
+  if(!code || !(value>0)) return toast('Informe código e valor.');
+  const {error} = await SB.from('coupons').insert({code, type:cType.value, value, min_order:parseFloat(cMin.value)||0, active:cActive.checked});
+  if(error) return toast(error.code==='23505' ? 'Já existe um cupom com este código.' : 'Erro: ' + error.message);
+  cCode.value=''; cValue.value=''; cMin.value=0; toast('Cupom criado.'); await loadRemote(); renderCoupons();
+}
+/* Ações do painel e do login passam a usar o banco */
+pList.onclick = async e => {
+  const ed = e.target.dataset.edit, del = e.target.dataset.del;
+  if (ed) editProduct(+ed);
+  if (del && confirm('Excluir este produto?')) {
+    const {error} = await SB.from('products').delete().eq('id', del);
+    if (error) return toast('Erro: ' + error.message);
+    await loadRemote(); renderAdminProducts();
+  }
+};
+cList.onclick = async e => {
+  const t = e.target.dataset.ctoggle, d = e.target.dataset.cdel;
+  if (t !== undefined) { const c = data.coupons.find(x=>x.id==t); await SB.from('coupons').update({active:!c.active}).eq('id', t); await loadRemote(); renderCoupons(); }
+  if (d !== undefined && confirm('Excluir este cupom?')) { await SB.from('coupons').delete().eq('id', d); await loadRemote(); renderCoupons(); }
+};
+sSave.onclick = async () => {
+  const {error} = await SB.from('store_settings').update({hero_title:sHeroTitle.value.trim(), hero_sub:sHeroSub.value.trim(), whatsapp:sWhats.value.replace(/\D/g,''), address:sAddress.value.trim(), hours:sHours.value.trim()}).eq('id', 1);
+  if (error) return toast('Erro: ' + error.message);
+  toast('Dados salvos.'); await loadRemote();
+};
+sPassSave.onclick = () => toast('A senha agora é a do login do administrador. Troque pelo painel do Supabase.');
+loginBtn.onclick = async () => {
+  const {error} = await SB.auth.signInWithPassword({email: emailInput.value.trim(), password: passInput.value});
+  if (error) { loginMsg.textContent = 'E-mail ou senha incorretos.'; return; }
+  loggedIn = true; loginBox.classList.add('hidden'); panel.classList.remove('hidden');
+  passInput.value=''; loginMsg.textContent='';
+  await loadRemote(); renderAdminProducts(); renderCoupons(); renderInfoForm(); showTab('produtos');
+};
+
+renderSite(); renderCart(); route(); loadRemote();
 </script>
 </body>
 </html>
