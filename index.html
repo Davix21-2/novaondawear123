@@ -744,8 +744,8 @@ async function loadRemote(){
     ]);
     if(!p.error){
       if(p.data.length) data.products = p.data.map(fromDB);
-      else if(!lsGet('nova-onda-seeded')) await seedProducts();
-      else data.products = [];
+      else if(loggedIn && !lsGet('nova-onda-seeded')) await seedProducts();
+      else if(!loggedIn) data.products = DEFAULT.products.filter(p=>p.active);
     }
     if(!c.error) data.coupons = c.data.map(x=>({id:x.id,code:x.code,type:x.type,value:Number(x.value),min:Number(x.min_order),active:x.active}));
     if(!s.error && s.data) data.info = {...data.info, name:s.data.name||data.info.name, heroTitle:s.data.hero_title||data.info.heroTitle, heroSub:s.data.hero_sub??data.info.heroSub, whats:s.data.whatsapp||data.info.whats, address:s.data.address??data.info.address, hours:s.data.hours??data.info.hours};
