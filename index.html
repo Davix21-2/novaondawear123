@@ -219,6 +219,12 @@ body{padding-top:calc(74px + env(safe-area-inset-top,0px))}
 .pc:hover,.sw:hover,.pdp-sizes button:hover{transform:scale(1.05)}
 .cart{transition:transform .35s cubic-bezier(.2,.8,.2,1)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.form{align-items:start}
+.form label{min-width:0}
+.form input[type="file"]{width:100%;font-size:.8rem;padding:8px;background:var(--card)}
+.form .check{align-self:center;min-height:42px}
+.form .preview{align-self:center;justify-self:start}
+.form > div{align-self:center}
 </style>
 </head>
 <body>
