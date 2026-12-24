@@ -328,7 +328,7 @@ body{padding-top:calc(74px + env(safe-area-inset-top,0px))}
         <label>Categoria<input id="pCat" placeholder="Ex.: Shorts"></label>
         <label>Preço (R$)<input id="pPrice" type="number" step="0.01" min="0"></label>
         <label>Preço antigo (R$)<input id="pOld" type="number" step="0.01" min="0" placeholder="Opcional"></label>
-        <label>Estoque<input id="pStock" type="number" min="0" value="10"></label>
+        <label>Situação<select id="pStatus"><option value="disponivel">Disponível</option><option value="esgotada">Esgotada</option></select></label>
         <label class="full">Descrição<textarea id="pDesc"></textarea></label>
         <label>Foto<input id="pFile" type="file" accept="image/*"></label>
         <img id="pPreview" class="preview hidden" alt="">
@@ -486,7 +486,7 @@ function totals(){
   return {subtotal, disc, total: Math.max(0, subtotal-disc), coupon: c && subtotal>=c.min ? c : null};
 }
 function renderCart(){
-  const count = cart.items.reduce((s,i)=>s+i.qty,0);
+  const count = cart.items.filter(i=>data.products.some(p=>p.id===i.id)).reduce((s,i)=>s+i.qty,0);
   document.getElementById('cartCount').textContent = count;
   const box = document.getElementById('cartItems');
   if (!cart.items.length) {
@@ -729,9 +729,9 @@ const io = new IntersectionObserver(es=>{ if (es[0].isIntersecting && visibleCou
 io.observe(document.getElementById('more'));
 document.getElementById('search').onkeydown = e=>{if(e.key==='Enter') document.getElementById('loja').scrollIntoView({behavior:'smooth'});};
 /* ===== Integração com Supabase ===== */
-function fromDB(p){const cl=Array.isArray(p.colors)?p.colors:[];return {id:p.id,name:p.name,cat:p.cat,price:Number(p.price),old:Number(p.old_price)||0,stock:p.stock,desc:p.description||'',colors:cl.length>1?cl:[],img:cl.length===1?(cl[0].img||''):'',active:p.active};}
+function fromDB(p){const cl=Array.isArray(p.colors)?p.colors:[];return {id:p.id,name:p.name,cat:p.cat,price:Number(p.price),old:Number(p.old_price)||0,stock:p.available?99:0,desc:p.description||'',colors:cl.length>1?cl:[],img:cl.length===1?(cl[0].img||''):'',active:p.active};}
 async function seedProducts(){
-  const rows = DEFAULT.products.map(p=>({name:p.name,cat:p.cat,price:p.price,old_price:p.old||0,stock:p.stock,description:p.desc,colors:p.colors&&p.colors.length?p.colors:[{name:'',img:p.img||''}],active:p.active}));
+  const rows = DEFAULT.products.map(p=>({name:p.name,cat:p.cat,price:p.price,old_price:p.old||0,available:p.stock>0,description:p.desc,colors:p.colors&&p.colors.length?p.colors:[{name:'',img:p.img||''}],active:p.active}));
   const {data:ins,error} = await SB.from('products').insert(rows).select();
   if(!error && ins){ data.products = ins.map(fromDB); lsSet('nova-onda-seeded','1'); }
 }
@@ -750,6 +750,8 @@ async function loadRemote(){
     if(!c.error) data.coupons = c.data.map(x=>({id:x.id,code:x.code,type:x.type,value:Number(x.value),min:Number(x.min_order),active:x.active}));
     if(!s.error && s.data) data.info = {...data.info, name:s.data.name||data.info.name, heroTitle:s.data.hero_title||data.info.heroTitle, heroSub:s.data.hero_sub??data.info.heroSub, whats:s.data.whatsapp||data.info.whats, address:s.data.address??data.info.address, hours:s.data.hours??data.info.hours};
   }catch(e){ console.warn('Sem conexão com o banco; usando dados locais.', e); }
+  cart.items = cart.items.filter(it=>data.products.some(p=>p.id===it.id));
+  lsSet(CKEY, JSON.stringify(cart));
   renderSite(); renderCart(); if(loggedIn) renderCoupons();
 }
 function subtotalOf(){return cart.items.reduce((s,it)=>{const p=data.products.find(x=>x.id===it.id);return s+(p?p.price*it.qty:0)},0);}
@@ -825,6 +827,14 @@ async function saveCoupon(){
 pList.onclick = async e => {
   const ed = e.target.dataset.edit, del = e.target.dataset.del;
   if (ed) editProduct(+ed);
+  const so = e.target.dataset.soldout;
+  if (so) {
+    const p = data.products.find(x=>x.id==so);
+    const {error} = await SB.from('products').update({available: p.stock<=0}).eq('id', so);
+    if (error) return toast('Erro: ' + error.message);
+    toast(p.stock<=0 ? 'Peça disponível de novo.' : 'Peça marcada como esgotada.');
+    await loadRemote(); renderAdminProducts(); return;
+  }
   if (del && confirm('Excluir este produto?')) {
     const {error} = await SB.from('products').delete().eq('id', del);
     if (error) return toast('Erro: ' + error.message);
@@ -849,6 +859,49 @@ loginBtn.onclick = async () => {
   passInput.value=''; loginMsg.textContent='';
   await loadRemote(); renderAdminProducts(); renderCoupons(); renderInfoForm(); showTab('produtos');
 };
+
+/* Lista do painel com botão Esgotar / Repor */
+function renderAdminProducts(){
+  document.getElementById('pList').innerHTML = data.products.map(p=>`<tr>
+    <td>${esc(p.name)}<br><small style="color:var(--mute)">${esc(p.cat)}</small></td>
+    <td>${fmt(p.price)}${p.old>p.price?`<br><s style="color:var(--mute)">${fmt(p.old)}</s>`:''}</td>
+    <td>${p.stock<=0?'<strong style="color:var(--red)">Esgotado</strong>':p.stock}</td>
+    <td>${p.active?'Visível':'Oculto'}</td>
+    <td><div class="acts"><button class="btn-sm ghost" data-edit="${p.id}">Editar</button><button class="btn-sm ghost" data-soldout="${p.id}">${p.stock<=0?'Repor':'Esgotar'}</button><button class="btn-sm danger" data-del="${p.id}">Excluir</button></div></td></tr>`).join('') || '<tr><td colspan="5">Nenhum produto.</td></tr>';
+}
+
+/* Situação da peça: disponível ou esgotada */
+function editProduct(id){
+  const p = data.products.find(x=>x.id===id); if(!p) return;
+  pId.value=p.id; pName.value=p.name; pCat.value=p.cat; pPrice.value=p.price; pOld.value=p.old||''; pStatus.value=p.stock>0?'disponivel':'esgotada'; pDesc.value=p.desc; pActive.checked=p.active;
+  pendingImg = p.img||''; setPreview(pendingImg); pFile.value='';
+  pFormTitle.textContent = 'Editar produto';
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function clearProductForm(){
+  ['pId','pName','pCat','pPrice','pOld','pDesc'].forEach(id=>document.getElementById(id).value='');
+  pStatus.value='disponivel'; pActive.checked = true;
+  pFile.value=''; pendingImg=''; setPreview('');
+  pFormTitle.textContent = 'Novo produto';
+}
+async function saveProduct(){
+  const name = pName.value.trim(), price = parseFloat(pPrice.value);
+  if(!name || isNaN(price)) return toast('Preencha nome e preço.');
+  const existing = pId.value ? data.products.find(x=>x.id==pId.value) : null;
+  const multi = existing && existing.colors && existing.colors.length>1 ? existing.colors : null;
+  const row = {name, cat:pCat.value.trim()||'Geral', price, old_price:parseFloat(pOld.value)||0, available: pStatus.value==='disponivel', description:pDesc.value.trim(), colors: multi || [{name:'', img: pendingImg||''}], active:pActive.checked};
+  const res = existing ? await SB.from('products').update(row).eq('id', existing.id) : await SB.from('products').insert(row);
+  if(res.error) return toast('Erro ao salvar: ' + res.error.message);
+  toast('Produto salvo.'); clearProductForm(); await loadRemote(); renderAdminProducts();
+}
+function renderAdminProducts(){
+  document.getElementById('pList').innerHTML = data.products.map(p=>`<tr>
+    <td>${esc(p.name)}<br><small style="color:var(--mute)">${esc(p.cat)}</small></td>
+    <td>${fmt(p.price)}${p.old>p.price?`<br><s style="color:var(--mute)">${fmt(p.old)}</s>`:''}</td>
+    <td>${p.stock<=0?'<strong style="color:var(--red)">Esgotada</strong>':'Disponível'}</td>
+    <td>${p.active?'Visível':'Oculto'}</td>
+    <td><div class="acts"><button class="btn-sm ghost" data-edit="${p.id}">Editar</button><button class="btn-sm ghost" data-soldout="${p.id}">${p.stock<=0?'Repor':'Esgotar'}</button><button class="btn-sm danger" data-del="${p.id}">Excluir</button></div></td></tr>`).join('') || '<tr><td colspan="5">Nenhum produto.</td></tr>';
+}
 
 renderSite(); renderCart(); route(); loadRemote();
 </script>
