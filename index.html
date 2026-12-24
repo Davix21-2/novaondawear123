@@ -804,7 +804,7 @@ async function saveProduct(){
   if(!name || isNaN(price)) return toast('Preencha nome e preço.');
   const existing = pId.value ? data.products.find(x=>x.id==pId.value) : null;
   const multi = existing && existing.colors && existing.colors.length>1 ? existing.colors : null;
-  const row = {name, cat:pCat.value.trim()||'Geral', price, old_price:parseFloat(pOld.value)||0, stock:parseInt(pStock.value)||0, description:pDesc.value.trim(), colors: multi || [{name:'', img: pendingImg||''}], active:pActive.checked};
+  const row = {name, cat:pCat.value.trim()||'Geral', price, old_price:parseFloat(pOld.value)||0, available:pStatus.value==='disponivel', description:pDesc.value.trim(), colors: multi || [{name:'', img: pendingImg||''}], active:pActive.checked};
   const res = existing ? await SB.from('products').update(row).eq('id', existing.id) : await SB.from('products').insert(row);
   if(res.error) return toast('Erro ao salvar: ' + res.error.message);
   toast('Produto salvo.'); clearProductForm(); await loadRemote(); renderAdminProducts();
